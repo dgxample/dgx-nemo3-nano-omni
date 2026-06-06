@@ -1,0 +1,1385 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Nemotron 3 Nano Omni</title>
+  <style>
+    :root {
+      --bg: #1a1a1a;
+      --surface: #252525;
+      --border: #3a3a3a;
+      --text: #e0e0e0;
+      --muted: #888;
+      --accent: #76b900;
+      --error-bg: rgba(192,57,43,0.12);
+      --error-fg: #e05c4c;
+      --code-bg: #1e1e1e;
+      --warn-bg: rgba(255,165,0,0.1);
+      --warn-border: #e09000;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 28px 18px 60px;
+      line-height: 1.5;
+    }
+    h1 { font-size: 1.3rem; margin-bottom: 22px; color: var(--accent); letter-spacing: 0.02em; }
+
+    /* ── Two-column grid ──────────────────────────────────────────── */
+    #main-grid {
+      display: grid;
+      grid-template-columns: 1fr 2fr;
+      gap: 18px;
+      align-items: start;
+    }
+    #left-col {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    #right-col {
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* ── Drop zone ─────────────────────────────────────────────────── */
+    #drop-zone {
+      border: 2px dashed var(--border);
+      border-radius: 10px;
+      padding: 36px 24px;
+      text-align: center;
+      cursor: pointer;
+      color: var(--muted);
+      font-size: 0.95rem;
+      transition: border-color 0.15s, background 0.15s;
+      user-select: none;
+    }
+    #drop-zone.hidden { display: none; }
+    #drop-zone:hover, #drop-zone.drag-over {
+      border-color: var(--accent);
+      background: rgba(118,185,0,0.04);
+    }
+    #file-input { display: none; }
+
+    /* ── Preview ───────────────────────────────────────────────────── */
+    #preview-area {
+      display: none;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+    #preview-area.visible { display: block; }
+    #preview-area.drag-over { border-color: var(--accent); background: rgba(118,185,0,0.04); }
+    #preview-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      margin-bottom: 10px;
+    }
+    #file-info { font-size: 0.82rem; color: var(--muted); flex: 1; padding-right: 8px; }
+    #clear-btn {
+      background: none; border: none; color: var(--muted);
+      cursor: pointer; font-size: 1.1rem; line-height: 1;
+      padding: 0 2px; flex-shrink: 0;
+    }
+    #clear-btn:hover { color: var(--text); }
+    #preview-content img { max-width: 100%; max-height: 420px; border-radius: 6px; display: block; }
+    #preview-content audio,
+    #preview-content video  { width: 100%; border-radius: 6px; }
+    #preview-content pre {
+      background: var(--code-bg);
+      border-radius: 6px;
+      padding: 10px 12px;
+      max-height: 200px;
+      overflow-y: auto;
+      font-family: monospace;
+      font-size: 0.8rem;
+      white-space: pre-wrap;
+      word-break: break-all;
+      color: #ccc;
+    }
+    .file-icon { font-size: 2rem; margin-bottom: 6px; display: block; }
+    .warn-box {
+      margin-top: 8px;
+      padding: 8px 12px;
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
+      border-radius: 6px;
+      font-size: 0.82rem;
+      color: #d4a020;
+    }
+
+    /* ── Image grid (multiple images) ─────────────────────────────── */
+    .img-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+      gap: 8px;
+    }
+    .img-grid-item {
+      position: relative;
+      border-radius: 6px;
+      overflow: hidden;
+    }
+    .img-grid-item img {
+      width: 100%;
+      height: 110px;
+      object-fit: cover;
+      display: block;
+      border-radius: 6px;
+    }
+    .img-remove-btn {
+      position: absolute;
+      top: 4px;
+      right: 4px;
+      background: rgba(0,0,0,0.6);
+      border: none;
+      color: #fff;
+      border-radius: 50%;
+      width: 20px;
+      height: 20px;
+      font-size: 0.7rem;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      line-height: 1;
+    }
+    .img-remove-btn:hover { background: var(--error-fg); }
+
+    /* ── Prompt ────────────────────────────────────────────────────── */
+    textarea {
+      width: 100%;
+      min-height: 90px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      color: var(--text);
+      padding: 10px 13px;
+      font-size: 0.95rem;
+      font-family: inherit;
+      resize: vertical;
+      transition: border-color 0.15s;
+    }
+    textarea:focus { outline: none; border-color: var(--accent); }
+
+    /* ── Send button ───────────────────────────────────────────────── */
+    #send-row { display: flex; gap: 6px; }
+    #send-btn {
+      background: var(--accent);
+      color: #111;
+      border: none;
+      border-radius: 8px;
+      padding: 10px 14px;
+      font-size: 0.95rem;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      transition: opacity 0.15s;
+      flex: 1;
+    }
+    #send-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    #clear-prompt-btn {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      border-radius: 8px;
+      width: 38px;
+      cursor: pointer;
+      font-size: 0.95rem;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      transition: color 0.15s, border-color 0.15s;
+    }
+    #clear-prompt-btn:hover { color: var(--text); border-color: var(--text); }
+    .spinner {
+      width: 15px; height: 15px;
+      border: 2px solid rgba(0,0,0,0.25);
+      border-top-color: #111;
+      border-radius: 50%;
+      animation: spin 0.7s linear infinite;
+      display: none;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* ── Options panel ────────────────────────────────────────────── */
+    #options-panel { margin-bottom: 0; }
+    #options-body {
+      padding: 10px 14px 12px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .opts-row { display: flex; gap: 12px; }
+    .opt-label {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 0.78rem;
+      color: var(--muted);
+      flex: 1;
+      min-width: 0;
+    }
+    .opt-label input[type="number"] {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: var(--text);
+      padding: 5px 8px;
+      font-size: 0.86rem;
+      width: 100%;
+      transition: border-color 0.15s;
+    }
+    .opt-label input[type="number"]:focus { outline: none; border-color: var(--accent); }
+    .opt-temp-header { display: flex; justify-content: space-between; }
+    #temp-display { color: var(--text); font-variant-numeric: tabular-nums; }
+    .opt-label input[type="range"] {
+      width: 100%;
+      cursor: pointer;
+      accent-color: var(--accent);
+      padding: 0;
+    }
+    .opt-label textarea {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: var(--text);
+      padding: 6px 8px;
+      font-size: 0.86rem;
+      font-family: inherit;
+      resize: vertical;
+      min-height: 54px;
+      transition: border-color 0.15s;
+    }
+    .opt-label textarea:focus { outline: none; border-color: var(--accent); }
+    .opt-check-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.82rem;
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .opt-check-row input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; }
+    #video-opts, #audio-opts, #doc-opts { display: none; }
+    #video-opts.visible { display: flex; flex-direction: column; gap: 10px; }
+    #audio-opts.visible, #doc-opts.visible { display: flex; flex-direction: column; gap: 10px; }
+
+    /* ── Response ──────────────────────────────────────────────────── */
+    .error-banner {
+      background: var(--error-bg);
+      border: 1px solid var(--error-fg);
+      border-radius: 8px;
+      padding: 12px 16px;
+      color: var(--error-fg);
+      font-size: 0.9rem;
+      margin-bottom: 12px;
+    }
+    .progress-banner {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 14px;
+      color: var(--muted);
+      font-size: 0.88rem;
+      margin-bottom: 12px;
+    }
+
+    details {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      margin-bottom: 12px;
+      overflow: hidden;
+    }
+    details summary {
+      padding: 9px 14px;
+      cursor: pointer;
+      font-size: 0.82rem;
+      color: var(--muted);
+      user-select: none;
+      list-style: none;
+    }
+    details summary::-webkit-details-marker { display: none; }
+    details summary::before { content: '▸ '; }
+    details[open] summary::before { content: '▾ '; }
+    details summary:hover { color: var(--text); }
+    .reasoning-body {
+      padding: 10px 14px;
+      font-size: 0.82rem;
+      color: #aaa;
+      border-top: 1px solid var(--border);
+      white-space: pre-wrap;
+      font-family: monospace;
+      max-height: 320px;
+      overflow-y: auto;
+    }
+
+    .response-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 16px 18px;
+    }
+    .token-info {
+      margin-top: 10px;
+      font-size: 0.75rem;
+      color: var(--muted);
+      text-align: right;
+    }
+
+    /* ── Markdown output ───────────────────────────────────────────── */
+    .md h1 { font-size: 1.3em; margin: 0.8em 0 0.4em; }
+    .md h2 { font-size: 1.15em; margin: 0.8em 0 0.4em; }
+    .md h3 { font-size: 1.05em; margin: 0.8em 0 0.4em; }
+    .md p  { margin: 0.5em 0; }
+    .md ul, .md ol { padding-left: 1.5em; margin: 0.4em 0; }
+    .md li { margin: 0.2em 0; }
+    .md code {
+      background: var(--code-bg);
+      border-radius: 3px;
+      padding: 1px 5px;
+      font-family: monospace;
+      font-size: 0.88em;
+    }
+    .md pre {
+      background: var(--code-bg);
+      border-radius: 6px;
+      padding: 12px 14px;
+      overflow-x: auto;
+      margin: 0.7em 0;
+    }
+    .md pre code { background: none; padding: 0; font-size: 0.86em; }
+    .md strong { font-weight: 700; }
+    .md em     { font-style: italic; }
+    .md blockquote {
+      border-left: 3px solid var(--border);
+      padding-left: 1em;
+      color: var(--muted);
+      margin: 0.5em 0;
+    }
+    .md hr { border: none; border-top: 1px solid var(--border); margin: 1em 0; }
+    .md a  { color: var(--accent); }
+
+    /* ── History ───────────────────────────────────────────────────── */
+    #history-section {
+      margin-top: 36px;
+      border-top: 1px solid var(--border);
+      padding-top: 22px;
+    }
+    #history-section h2 {
+      font-size: 1rem;
+      color: var(--muted);
+      margin-bottom: 16px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+    }
+    .history-empty {
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+    .turn-card {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      margin-bottom: 10px;
+      background: var(--surface);
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 0 14px;
+    }
+    .turn-card.has-file { grid-template-columns: 1fr 1fr; }
+    .turn-left {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      min-width: 0;
+    }
+    .turn-right {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 0;
+    }
+    .turn-ts { font-size: 0.75rem; color: var(--muted); }
+    .turn-field { position: relative; }
+    .turn-field-label {
+      font-size: 0.72rem;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      margin-bottom: 3px;
+    }
+    .turn-text {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 7px 34px 7px 10px;
+      font-size: 0.86rem;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 120px;
+      overflow-y: auto;
+    }
+    .copy-btn {
+      position: absolute;
+      top: 5px;
+      right: 5px;
+      background: none;
+      border: none;
+      color: var(--muted);
+      cursor: pointer;
+      font-size: 0.88rem;
+      padding: 2px 4px;
+      border-radius: 4px;
+      line-height: 1;
+    }
+    .copy-btn:hover { color: var(--text); background: var(--border); }
+    .turn-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    .action-btn {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 6px;
+      padding: 5px 10px;
+      font-size: 0.8rem;
+      cursor: pointer;
+      transition: border-color 0.15s, color 0.15s;
+    }
+    .action-btn:hover { border-color: var(--accent); color: var(--accent); }
+    .action-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+    .action-btn:disabled:hover { border-color: var(--border); color: var(--text); }
+    .action-btn.delete-btn:hover { border-color: var(--error-fg); color: var(--error-fg); }
+    .turn-preview {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      width: 100%;
+      height: 100%;
+    }
+    .turn-preview-img {
+      max-width: 100%;
+      max-height: 180px;
+      border-radius: 6px;
+      object-fit: contain;
+    }
+    .turn-preview-audio { width: 100%; }
+    .turn-preview-video { width: 100%; max-height: 180px; border-radius: 6px; }
+    .turn-preview-name {
+      font-size: 0.78rem;
+      color: var(--muted);
+      text-align: center;
+      word-break: break-all;
+    }
+  </style>
+</head>
+<body>
+  <h1>Nemotron 3 Nano Omni</h1>
+
+  <div id="main-grid">
+    <!-- Left 1/3: prompt + send + options + response -->
+    <div id="left-col">
+      <textarea id="prompt" placeholder="Enter your prompt…"></textarea>
+      <div id="send-row">
+        <button id="send-btn" disabled>
+          <span class="spinner" id="spinner"></span>
+          <span id="btn-label">Send</span>
+        </button>
+        <button id="clear-prompt-btn" title="Clear prompt">✕</button>
+      </div>
+      <details id="options-panel">
+        <summary>Options</summary>
+        <div id="options-body">
+
+          <!-- Video-specific options -->
+          <div id="video-opts">
+            <div class="opts-row">
+              <label class="opt-label">FPS
+                <input type="number" id="opt-fps" min="0.1" max="60" step="0.1" value="1">
+              </label>
+              <label class="opt-label">Max frames
+                <input type="number" id="opt-frames" min="8" max="512" step="8" value="256">
+              </label>
+            </div>
+            <div class="opts-row">
+              <label class="opt-label">Start time (s)
+                <input type="number" id="opt-start-time" min="0" step="0.1" placeholder="0">
+              </label>
+              <label class="opt-label">End time (s)
+                <input type="number" id="opt-end-time" min="0" step="0.1" placeholder="end">
+              </label>
+            </div>
+            <label class="opt-check-row">
+              <input type="checkbox" id="opt-audio-in-video" checked>
+              Include audio track
+            </label>
+          </div>
+
+          <!-- Audio-specific options -->
+          <div id="audio-opts">
+            <label class="opt-label">Language hint
+              <input type="text" id="opt-audio-lang-text" placeholder="e.g. Spanish, French…"
+                style="background:var(--bg);border:1px solid var(--border);border-radius:6px;color:var(--text);padding:5px 8px;font-size:0.86rem;width:100%;transition:border-color 0.15s;">
+            </label>
+          </div>
+
+          <!-- Document-specific options -->
+          <div id="doc-opts">
+            <label class="opt-check-row">
+              <input type="checkbox" id="opt-chunk-docs">
+              Chunk large documents
+            </label>
+            <label class="opt-label" id="chunk-size-row" style="display:none">Chunk size (chars)
+              <input type="number" id="opt-chunk-size" min="1000" max="50000" step="1000" value="8000">
+            </label>
+          </div>
+
+          <!-- Universal options -->
+          <div class="opts-row">
+            <label class="opt-label">Max tokens
+              <input type="number" id="opt-max-tokens" min="128" max="32768" step="128" value="4096">
+            </label>
+            <label class="opt-label">
+              <span class="opt-temp-header">Temperature <span id="temp-display">0.70</span></span>
+              <input type="range" id="opt-temperature" min="0" max="2" step="0.05" value="0.7">
+            </label>
+          </div>
+          <label class="opt-label">System prompt
+            <textarea id="opt-system-prompt" placeholder="Optional system message…"></textarea>
+          </label>
+        </div>
+      </details>
+      <div id="response-area"></div>
+    </div>
+
+    <!-- Right 2/3: drop zone + preview (share same panel) -->
+    <div id="right-col">
+      <div id="drop-zone">
+        <input type="file" id="file-input" multiple>
+        Drop a file here or click to browse<br>
+        <span style="font-size:0.8rem;opacity:0.6">Drop additional images to add them to the selection</span>
+      </div>
+      <div id="preview-area">
+        <div id="preview-header">
+          <span id="file-info"></span>
+          <button id="clear-btn" title="Remove file">✕</button>
+        </div>
+        <div id="preview-content"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="history-section">
+    <h2>Previous Turns</h2>
+    <div id="history-list"></div>
+  </div>
+
+  <script>
+    // ── File type detection ──────────────────────────────────────────
+    const IMAGE_EXTS = new Set(['jpg','jpeg','png','gif','webp','bmp','tiff']);
+    const AUDIO_EXTS = new Set(['wav','mp3','flac','ogg','m4a','aac']);
+    const VIDEO_EXTS = new Set(['mp4','mov','avi','mkv','m4v','webm']);
+
+    function fileCategory(filename) {
+      const ext = filename.split('.').pop().toLowerCase();
+      if (IMAGE_EXTS.has(ext)) return 'image';
+      if (AUDIO_EXTS.has(ext)) return 'audio';
+      if (VIDEO_EXTS.has(ext)) return 'video';
+      return 'document';
+    }
+
+    // ── State ────────────────────────────────────────────────────────
+    let currentFiles   = [];   // File objects
+    let currentHandles = [];   // FileSystemFileHandle|null, parallel to currentFiles
+    let objectURLs     = [];   // object URLs, parallel to currentFiles
+    let promptUserEdited = false; // true once the user has typed in the prompt box
+
+    // ── IndexedDB for File System Access handles ─────────────────────
+    let _idb = null;
+    function openIDB() {
+      if (_idb) return Promise.resolve(_idb);
+      return new Promise((res, rej) => {
+        const req = indexedDB.open('nemotron_handles', 1);
+        req.onupgradeneeded = e => e.target.result.createObjectStore('handles');
+        req.onsuccess = e => { _idb = e.target.result; res(_idb); };
+        req.onerror = () => rej(req.error);
+      });
+    }
+    function idbPut(key, value) {
+      return openIDB().then(db => new Promise((res, rej) => {
+        const tx = db.transaction('handles', 'readwrite');
+        tx.objectStore('handles').put(value, key);
+        tx.oncomplete = res;
+        tx.onerror = () => rej(tx.error);
+      }));
+    }
+    function idbGet(key) {
+      return openIDB().then(db => new Promise((res, rej) => {
+        const tx = db.transaction('handles', 'readonly');
+        const req = tx.objectStore('handles').get(key);
+        req.onsuccess = () => res(req.result ?? null);
+        req.onerror = () => rej(req.error);
+      }));
+    }
+    function idbDelete(key) {
+      return openIDB().then(db => new Promise((res, rej) => {
+        const tx = db.transaction('handles', 'readwrite');
+        tx.objectStore('handles').delete(key);
+        tx.oncomplete = res;
+        tx.onerror = () => rej(tx.error);
+      })).catch(() => {});
+    }
+
+    // ── History ──────────────────────────────────────────────────────
+    const STORAGE_KEY    = 'nemotron_history';
+    const MAX_FILE_BYTES = 2 * 1024 * 1024; // 2 MB
+
+    function loadHistory() {
+      try {
+        return JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]').map(t => {
+          // backward compat: old entries have turn.file (single); migrate to turn.files[]
+          if (!t.files) t.files = t.file ? [t.file] : [];
+          return t;
+        });
+      } catch { return []; }
+    }
+
+    function saveHistory(turns) {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(turns));
+      } catch {
+        const warn = document.createElement('div');
+        warn.className = 'warn-box';
+        warn.textContent = 'History full — delete old entries to save new ones.';
+        historyList.prepend(warn);
+        setTimeout(() => warn.remove(), 5000);
+      }
+    }
+
+    async function buildFileRecord(file) {
+      if (!file) return null;
+      const record = { name: file.name, type: file.type, size: file.size, data: null };
+      if (file.size <= MAX_FILE_BYTES) record.data = await readAsDataURL(file);
+      return record;
+    }
+
+    async function addTurn(fileRecord, prompt, response, fileHandle) {
+      const turn = {
+        id: Date.now().toString(),
+        timestamp: new Date().toISOString(),
+        files: fileRecord ? [fileRecord] : [],
+        prompt,
+        response,
+      };
+      const turns = loadHistory();
+      turns.unshift(turn);
+      saveHistory(turns);
+
+      // Store File System Access handle in IndexedDB for large files
+      if (fileHandle && fileRecord && !fileRecord.data &&
+          window.FileSystemFileHandle && fileHandle instanceof FileSystemFileHandle) {
+        idbPut(`handle_${turn.id}`, fileHandle).catch(() => {});
+      }
+
+      renderHistory();
+    }
+
+    function deleteTurn(id) {
+      saveHistory(loadHistory().filter(t => t.id !== id));
+      idbDelete(`handle_${id}`);
+      renderHistory();
+    }
+
+    function makeTextField(label, text) {
+      const field = document.createElement('div');
+      field.className = 'turn-field';
+      const box = document.createElement('div');
+      box.className = 'turn-text';
+      box.textContent = text;
+      const btn = document.createElement('button');
+      btn.className = 'copy-btn';
+      btn.title = `Copy ${label.toLowerCase()}`;
+      btn.textContent = '⧉';
+      btn.addEventListener('click', () => {
+        if (navigator.clipboard) {
+          navigator.clipboard.writeText(text).then(() => {
+            btn.textContent = '✓';
+            setTimeout(() => { btn.textContent = '⧉'; }, 1200);
+          });
+        } else {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          document.body.removeChild(ta);
+          btn.textContent = '✓';
+          setTimeout(() => { btn.textContent = '⧉'; }, 1200);
+        }
+      });
+      field.append(box, btn);
+      return field;
+    }
+
+    function makeTurnCard(turn) {
+      const firstFile = turn.files?.[0] ?? null;
+      const card = document.createElement('div');
+      card.className = 'turn-card';
+      if (firstFile) card.classList.add('has-file');
+
+      const left = document.createElement('div');
+      left.className = 'turn-left';
+
+      const ts = document.createElement('div');
+      ts.className = 'turn-ts';
+      ts.textContent = new Date(turn.timestamp).toLocaleString();
+      left.appendChild(ts);
+
+      left.appendChild(makeTextField('Prompt', turn.prompt));
+
+      const actions = document.createElement('div');
+      actions.className = 'turn-actions';
+      const delBtn = document.createElement('button');
+      delBtn.className = 'action-btn delete-btn';
+      delBtn.textContent = '🗑 Delete';
+      delBtn.addEventListener('click', () => deleteTurn(turn.id));
+      actions.appendChild(delBtn);
+
+      if (firstFile) {
+        const dlBtn = document.createElement('button');
+        dlBtn.className = 'action-btn';
+        dlBtn.textContent = '⬇ Download';
+        if (firstFile.data) {
+          dlBtn.addEventListener('click', () => {
+            const a = document.createElement('a');
+            a.href = firstFile.data;
+            a.download = firstFile.name;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+          });
+        } else {
+          dlBtn.disabled = true;
+          dlBtn.title = 'File too large to store (>2 MB)';
+        }
+        actions.appendChild(dlBtn);
+
+        // Reload button (File System Access API, Chrome/Edge only)
+        if (!firstFile.data) {
+          const reloadBtn = document.createElement('button');
+          reloadBtn.className = 'action-btn';
+          reloadBtn.textContent = '↺ Reload file';
+          reloadBtn.title = 'Re-open from original location (Chrome/Edge only)';
+          reloadBtn.addEventListener('click', async () => {
+            try {
+              const handle = await idbGet(`handle_${turn.id}`);
+              if (!handle) {
+                reloadBtn.disabled = true;
+                reloadBtn.title = 'No file handle saved for this turn';
+                return;
+              }
+              const perm = await handle.requestPermission({ mode: 'read' });
+              if (perm !== 'granted') return;
+              const file = await handle.getFile();
+              addFile(file, handle);
+            } catch (err) {
+              reloadBtn.title = `Error: ${err.message}`;
+            }
+          });
+          actions.appendChild(reloadBtn);
+        }
+      }
+
+      left.appendChild(actions);
+      left.appendChild(makeTextField('Response', turn.response));
+      card.appendChild(left);
+
+      if (firstFile) {
+        const right = document.createElement('div');
+        right.className = 'turn-right';
+        right.appendChild(makeFilePreview(firstFile));
+        card.appendChild(right);
+      }
+
+      return card;
+    }
+
+    function makeFilePreview(file) {
+      const wrap = document.createElement('div');
+      wrap.className = 'turn-preview';
+      const cat = fileCategory(file.name);
+      if (file.data && cat === 'image') {
+        const img = document.createElement('img');
+        img.src = file.data;
+        img.className = 'turn-preview-img';
+        wrap.appendChild(img);
+      } else if (file.data && cat === 'audio') {
+        const audio = document.createElement('audio');
+        audio.src = file.data;
+        audio.controls = true;
+        audio.className = 'turn-preview-audio';
+        wrap.appendChild(audio);
+      } else if (file.data && cat === 'video') {
+        const video = document.createElement('video');
+        video.src = file.data;
+        video.controls = true;
+        video.className = 'turn-preview-video';
+        wrap.appendChild(video);
+      } else {
+        const icons = { image: '🖼', audio: '🎵', video: '🎬', document: '📄' };
+        const iconEl = document.createElement('span');
+        iconEl.className = 'file-icon';
+        iconEl.textContent = icons[cat] || '📎';
+        wrap.appendChild(iconEl);
+      }
+      const name = document.createElement('div');
+      name.className = 'turn-preview-name';
+      name.textContent = `${file.name}  ·  ${fmtSize(file.size)}`;
+      wrap.appendChild(name);
+      return wrap;
+    }
+
+    function renderHistory() {
+      const turns = loadHistory();
+      historyList.innerHTML = '';
+      if (turns.length === 0) {
+        historyList.innerHTML = '<p class="history-empty">No previous turns yet.</p>';
+        return;
+      }
+      for (const turn of turns) historyList.appendChild(makeTurnCard(turn));
+    }
+
+    // ── DOM refs ─────────────────────────────────────────────────────
+    const dropZone         = document.getElementById('drop-zone');
+    const fileInput        = document.getElementById('file-input');
+    const previewArea      = document.getElementById('preview-area');
+    const fileInfo         = document.getElementById('file-info');
+    const previewContent   = document.getElementById('preview-content');
+    const clearBtn         = document.getElementById('clear-btn');
+    const promptEl         = document.getElementById('prompt');
+    const sendBtn          = document.getElementById('send-btn');
+    const spinner          = document.getElementById('spinner');
+    const btnLabel         = document.getElementById('btn-label');
+    const responseArea     = document.getElementById('response-area');
+    const historyList      = document.getElementById('history-list');
+    const clearPromptBtn   = document.getElementById('clear-prompt-btn');
+    const videoOpts        = document.getElementById('video-opts');
+    const audioOpts        = document.getElementById('audio-opts');
+    const docOpts          = document.getElementById('doc-opts');
+    const optFps           = document.getElementById('opt-fps');
+    const optFrames        = document.getElementById('opt-frames');
+    const optStartTime     = document.getElementById('opt-start-time');
+    const optEndTime       = document.getElementById('opt-end-time');
+    const optAudioInVideo  = document.getElementById('opt-audio-in-video');
+    const optAudioLangText = document.getElementById('opt-audio-lang-text');
+    const optChunkDocs     = document.getElementById('opt-chunk-docs');
+    const optChunkSize     = document.getElementById('opt-chunk-size');
+    const chunkSizeRow     = document.getElementById('chunk-size-row');
+    const optMaxTokens     = document.getElementById('opt-max-tokens');
+    const optTemperature   = document.getElementById('opt-temperature');
+    const tempDisplay      = document.getElementById('temp-display');
+    const optSystemPrompt  = document.getElementById('opt-system-prompt');
+
+    optTemperature.addEventListener('input', () => {
+      tempDisplay.textContent = parseFloat(optTemperature.value).toFixed(2);
+    });
+    optChunkDocs.addEventListener('change', () => {
+      chunkSizeRow.style.display = optChunkDocs.checked ? '' : 'none';
+    });
+
+    // ── Send-button enable ───────────────────────────────────────────
+    promptEl.addEventListener('input', () => {
+      promptUserEdited = true;
+      sendBtn.disabled = !promptEl.value.trim();
+    });
+
+    clearPromptBtn.addEventListener('click', () => {
+      promptEl.value = '';
+      promptUserEdited = false;
+      sendBtn.disabled = true;
+      promptEl.focus();
+    });
+
+    // ── Drop zone ────────────────────────────────────────────────────
+    dropZone.addEventListener('click', () => fileInput.click());
+    dropZone.addEventListener('dragover', e => { e.preventDefault(); dropZone.classList.add('drag-over'); });
+    dropZone.addEventListener('dragleave', () => dropZone.classList.remove('drag-over'));
+    dropZone.addEventListener('drop', async e => {
+      e.preventDefault();
+      dropZone.classList.remove('drag-over');
+      const items = [...(e.dataTransfer.items || [])];
+      for (const item of items) {
+        if (item.kind !== 'file') continue;
+        const file = item.getAsFile();
+        if (!file) continue;
+        let handle = null;
+        if (window.isSecureContext && 'getAsFileSystemHandle' in item) {
+          try { handle = await item.getAsFileSystemHandle(); } catch {}
+        }
+        addFile(file, handle);
+      }
+    });
+    fileInput.addEventListener('change', () => {
+      [...fileInput.files].forEach(f => addFile(f, null));
+      fileInput.value = '';
+    });
+    clearBtn.addEventListener('click', clearFiles);
+    previewArea.addEventListener('dragover', e => { e.preventDefault(); previewArea.classList.add('drag-over'); });
+    previewArea.addEventListener('dragleave', () => previewArea.classList.remove('drag-over'));
+    previewArea.addEventListener('drop', async e => {
+      e.preventDefault();
+      previewArea.classList.remove('drag-over');
+      const items = [...(e.dataTransfer.items || [])];
+      for (const item of items) {
+        if (item.kind !== 'file') continue;
+        const file = item.getAsFile();
+        if (!file) continue;
+        let handle = null;
+        if (window.isSecureContext && 'getAsFileSystemHandle' in item) {
+          try { handle = await item.getAsFileSystemHandle(); } catch {}
+        }
+        addFile(file, handle);
+      }
+    });
+
+    function fmtSize(bytes) {
+      if (bytes < 1024)     return bytes + ' B';
+      if (bytes < 1048576)  return (bytes / 1024).toFixed(1) + ' KB';
+      return (bytes / 1048576).toFixed(1) + ' MB';
+    }
+
+    function clearFiles() {
+      currentFiles = [];
+      currentHandles = [];
+      objectURLs.forEach(u => URL.revokeObjectURL(u));
+      objectURLs = [];
+      previewArea.classList.remove('visible');
+      previewContent.innerHTML = '';
+      fileInput.value = '';
+      dropZone.classList.remove('hidden');
+      videoOpts.classList.remove('visible');
+      audioOpts.classList.remove('visible');
+      docOpts.classList.remove('visible');
+    }
+
+    function addFile(file, handle = null) {
+      const cat = fileCategory(file.name);
+      const existingCat = currentFiles.length > 0 ? fileCategory(currentFiles[0].name) : null;
+
+      if (cat === 'image' && existingCat === 'image') {
+        // Append to multi-image selection
+        currentFiles.push(file);
+        currentHandles.push(handle);
+        objectURLs.push(URL.createObjectURL(file));
+      } else {
+        // Replace entire selection (new type or first file)
+        clearFiles();
+        currentFiles  = [file];
+        currentHandles = [handle];
+        objectURLs    = [URL.createObjectURL(file)];
+      }
+      renderCurrentFiles();
+    }
+
+    function removeFileAt(i) {
+      URL.revokeObjectURL(objectURLs[i]);
+      currentFiles.splice(i, 1);
+      currentHandles.splice(i, 1);
+      objectURLs.splice(i, 1);
+      if (currentFiles.length === 0) {
+        clearFiles();
+      } else {
+        renderCurrentFiles();
+      }
+    }
+
+    function renderCurrentFiles() {
+      if (currentFiles.length === 0) return;
+      const cat = fileCategory(currentFiles[0].name);
+
+      previewContent.innerHTML = '';
+
+      if (currentFiles.length > 1) {
+        // Multiple images grid
+        fileInfo.textContent = `${currentFiles.length} images selected`;
+        const grid = document.createElement('div');
+        grid.className = 'img-grid';
+        currentFiles.forEach((f, i) => {
+          const item = document.createElement('div');
+          item.className = 'img-grid-item';
+          const img = document.createElement('img');
+          img.src = objectURLs[i];
+          const rb = document.createElement('button');
+          rb.className = 'img-remove-btn';
+          rb.title = `Remove ${f.name}`;
+          rb.textContent = '✕';
+          rb.addEventListener('click', () => removeFileAt(i));
+          item.append(img, rb);
+          grid.appendChild(item);
+        });
+        previewContent.appendChild(grid);
+      } else {
+        const file = currentFiles[0];
+        const url  = objectURLs[0];
+        fileInfo.textContent = `${file.name}  ·  ${fmtSize(file.size)}  ·  ${cat}`;
+
+        if (cat === 'image') {
+          const img = document.createElement('img');
+          img.src = url;
+          previewContent.appendChild(img);
+        } else if (cat === 'audio') {
+          const audio = document.createElement('audio');
+          audio.src = url;
+          audio.controls = true;
+          previewContent.appendChild(audio);
+        } else if (cat === 'video') {
+          const video = document.createElement('video');
+          video.src = url;
+          video.controls = true;
+          previewContent.appendChild(video);
+        } else {
+          const reader = new FileReader();
+          reader.onload = ev => {
+            const text = ev.target.result;
+            const pre = document.createElement('pre');
+            const lines = text.split('\n');
+            pre.textContent = lines.slice(0, 200).join('\n') +
+              (lines.length > 200 ? `\n… (${lines.length - 200} more lines)` : '');
+            previewContent.appendChild(pre);
+            const sample = text.slice(0, 4000);
+            const bad = (sample.match(/[\x00�]/g) || []).length;
+            if (sample.length > 0 && bad / sample.length > 0.02) {
+              const warn = document.createElement('div');
+              warn.className = 'warn-box';
+              warn.textContent = 'Binary file — content will be sent as text and may not be interpreted correctly by the model.';
+              previewContent.appendChild(warn);
+            }
+          };
+          reader.readAsText(file);
+        }
+      }
+
+      dropZone.classList.add('hidden');
+      previewArea.classList.add('visible');
+      videoOpts.classList.toggle('visible', cat === 'video');
+      audioOpts.classList.toggle('visible', cat === 'audio');
+      docOpts.classList.toggle('visible', cat === 'document');
+
+      if (!promptUserEdited) {
+        const defaults = {
+          image:    currentFiles.length > 1 ? 'Compare these images.' : 'What does this image show?',
+          audio:    'Give me a transcript.',
+          video:    'What is happening in the video and provide a transcript.',
+          document: 'Summarize this document.',
+        };
+        promptEl.value = defaults[cat] || '';
+        sendBtn.disabled = !promptEl.value;
+      }
+    }
+
+    // ── Send ─────────────────────────────────────────────────────────
+    sendBtn.addEventListener('click', async () => {
+      const prompt = promptEl.value.trim();
+      if (!prompt) return;
+
+      setSending(true);
+      responseArea.innerHTML = '';
+
+      try {
+        const firstFile   = currentFiles[0] ?? null;
+        const firstHandle = currentHandles[0] ?? null;
+
+        // Document chunking path
+        if (firstFile && fileCategory(firstFile.name) === 'document' && optChunkDocs.checked) {
+          const text    = await readAsText(firstFile);
+          const chunkSz = parseInt(optChunkSize.value) || 8000;
+          if (text.length > chunkSz) {
+            const content = await sendChunked(text, prompt, firstFile.name);
+            if (content !== null) {
+              const fileRecord = await buildFileRecord(firstFile);
+              await addTurn(fileRecord, prompt, content, firstHandle);
+            }
+            return;
+          }
+        }
+
+        const payload = await buildPayload(prompt);
+        const resp = await fetch('/v1/chat/completions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+
+        if (!resp.ok) {
+          showError(`HTTP ${resp.status}: ${await resp.text()}`);
+          return;
+        }
+
+        const data   = await resp.json();
+        const choice = (data.choices || [])[0];
+        if (!choice?.message) {
+          showError(`Unexpected response: ${JSON.stringify(data)}`);
+          return;
+        }
+        const msg = choice.message;
+        showResponse(msg.reasoning_content || '', msg.content || '', data.usage || {});
+
+        const fileRecord = await buildFileRecord(firstFile);
+        await addTurn(fileRecord, prompt, msg.content || '', firstHandle);
+      } catch (err) {
+        showError(err.message);
+      } finally {
+        setSending(false);
+      }
+    });
+
+    async function sendChunked(text, prompt, filename) {
+      const base = {
+        model:       'nemo3-nano-omni',
+        max_tokens:  parseInt(optMaxTokens.value) || 4096,
+        temperature: parseFloat(optTemperature.value),
+      };
+      const sysMessages = [];
+      const sys = optSystemPrompt.value.trim();
+      if (sys) sysMessages.push({ role: 'system', content: sys });
+
+      const size    = parseInt(optChunkSize.value) || 8000;
+      const overlap = Math.floor(size * 0.1);
+      const chunks  = [];
+      for (let i = 0; i < text.length; i += size - overlap) {
+        chunks.push(text.slice(i, i + size));
+        if (i + size >= text.length) break;
+      }
+
+      const summaries = [];
+      for (let i = 0; i < chunks.length; i++) {
+        showProgress(`Summarizing chunk ${i + 1} of ${chunks.length}…`);
+        const msgs = [...sysMessages, { role: 'user', content:
+          `Here is part ${i + 1} of ${chunks.length} of "${filename}":\n\n<document>\n${chunks[i]}\n</document>\n\nSummarize the key points from this section concisely.` }];
+        const resp = await fetch('/v1/chat/completions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...base, messages: msgs }),
+        });
+        if (!resp.ok) { showError(`HTTP ${resp.status} on chunk ${i + 1}`); return null; }
+        const data = await resp.json();
+        summaries.push((data.choices?.[0]?.message?.content || '').trim());
+      }
+
+      showProgress(`Synthesizing ${chunks.length} summaries…`);
+      const synthMsgs = [...sysMessages, { role: 'user', content:
+        `Here are summaries of ${chunks.length} sections of "${filename}":\n\n` +
+        summaries.map((s, i) => `Section ${i + 1}:\n${s}`).join('\n\n') +
+        `\n\nNow answer: ${prompt}` }];
+      const resp = await fetch('/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...base, messages: synthMsgs }),
+      });
+      if (!resp.ok) { showError(`HTTP ${resp.status} on synthesis`); return null; }
+      const data = await resp.json();
+      const msg  = data.choices?.[0]?.message;
+      if (!msg) { showError('Unexpected response on synthesis'); return null; }
+      showResponse(msg.reasoning_content || '', msg.content || '', data.usage || {});
+      return msg.content || '';
+    }
+
+    function setSending(on) {
+      sendBtn.disabled      = on || !promptEl.value.trim();
+      spinner.style.display = on ? 'block' : 'none';
+      btnLabel.textContent  = on ? 'Sending…' : 'Send';
+    }
+
+    function readAsDataURL(file) {
+      return new Promise((res, rej) => {
+        const r = new FileReader();
+        r.onload  = e => res(e.target.result);
+        r.onerror = () => rej(new Error('Could not read file'));
+        r.readAsDataURL(file);
+      });
+    }
+
+    function readAsText(file) {
+      return new Promise((res, rej) => {
+        const r = new FileReader();
+        r.onload  = e => res(e.target.result);
+        r.onerror = () => rej(new Error('Could not read file'));
+        r.readAsText(file);
+      });
+    }
+
+    async function buildPayload(prompt) {
+      const base = {
+        model:       'nemo3-nano-omni',
+        max_tokens:  parseInt(optMaxTokens.value) || 4096,
+        temperature: parseFloat(optTemperature.value),
+      };
+
+      const messages = [];
+      const sys = optSystemPrompt.value.trim();
+      if (sys) messages.push({ role: 'system', content: sys });
+
+      if (currentFiles.length === 0) {
+        messages.push({ role: 'user', content: prompt });
+        return { ...base, messages };
+      }
+
+      const cat = fileCategory(currentFiles[0].name);
+
+      if (cat === 'image') {
+        const content = [];
+        for (const file of currentFiles) {
+          const dataUrl = await readAsDataURL(file);
+          content.push({ type: 'image_url', image_url: { url: dataUrl } });
+        }
+        content.push({ type: 'text', text: prompt });
+        messages.push({ role: 'user', content });
+        return { ...base, messages };
+      }
+
+      if (cat === 'audio') {
+        const dataUrl = await readAsDataURL(currentFiles[0]);
+        const lang    = optAudioLangText.value.trim();
+        const text    = lang ? `[Language: ${lang}] ${prompt}` : prompt;
+        messages.push({ role: 'user', content: [
+          { type: 'audio_url', audio_url: { url: dataUrl } },
+          { type: 'text', text },
+        ]});
+        return { ...base, messages };
+      }
+
+      if (cat === 'video') {
+        const dataUrl = await readAsDataURL(currentFiles[0]);
+        messages.push({ role: 'user', content: [
+          { type: 'video_url', video_url: { url: dataUrl } },
+          { type: 'text', text: prompt },
+        ]});
+        return { ...base, messages, mm_processor_kwargs: { use_audio_in_video: optAudioInVideo.checked } };
+      }
+
+      // Document (non-chunked path)
+      const text = await readAsText(currentFiles[0]);
+      messages.push({ role: 'user', content:
+        `Here is the document (${currentFiles[0].name}):\n\n<document>\n${text}\n</document>\n\n${prompt}` });
+      return { ...base, messages };
+    }
+
+    // ── Response rendering ────────────────────────────────────────────
+    function showProgress(msg) {
+      responseArea.innerHTML = '';
+      const div = document.createElement('div');
+      div.className = 'progress-banner';
+      div.textContent = msg;
+      responseArea.appendChild(div);
+    }
+
+    function showResponse(reasoning, content, usage) {
+      responseArea.innerHTML = '';
+      const wrap = document.createElement('div');
+
+      if (reasoning) {
+        const details  = document.createElement('details');
+        const summary  = document.createElement('summary');
+        summary.textContent = 'Reasoning';
+        const body = document.createElement('div');
+        body.className   = 'reasoning-body';
+        body.textContent = reasoning;
+        details.append(summary, body);
+        wrap.appendChild(details);
+      }
+
+      const box = document.createElement('div');
+      box.className = 'response-box';
+      const md = document.createElement('div');
+      md.className = 'md';
+      md.innerHTML  = renderMarkdown(content);
+      box.appendChild(md);
+
+      if (usage.prompt_tokens != null || usage.completion_tokens != null) {
+        const info = document.createElement('div');
+        info.className   = 'token-info';
+        info.textContent =
+          `tokens — prompt: ${usage.prompt_tokens ?? '?'}  completion: ${usage.completion_tokens ?? '?'}`;
+        box.appendChild(info);
+      }
+
+      wrap.appendChild(box);
+      responseArea.appendChild(wrap);
+    }
+
+    function showError(msg) {
+      const div = document.createElement('div');
+      div.className   = 'error-banner';
+      div.textContent = `Error: ${msg}`;
+      responseArea.appendChild(div);
+    }
+
+    // ── Minimal Markdown renderer ─────────────────────────────────────
+    function renderMarkdown(src) {
+      const esc = s => s
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+
+      const blocks = [];
+      src = src.replace(/```(\w*)\n?([\s\S]*?)```/g, (_, lang, code) => {
+        const cls = lang ? ` class="language-${esc(lang)}"` : '';
+        blocks.push(`<pre><code${cls}>${esc(code.replace(/\n$/, ''))}</code></pre>`);
+        return `\x02B${blocks.length - 1}\x03`;
+      });
+
+      const inlines = [];
+      src = src.replace(/`([^`\n]+)`/g, (_, c) => {
+        inlines.push(`<code>${esc(c)}</code>`);
+        return `\x02I${inlines.length - 1}\x03`;
+      });
+
+      src = src.replace(/^(#{1,3}) (.+)$/gm,
+        (_, h, t) => `<h${h.length}>${esc(t)}</h${h.length}>`);
+      src = src.replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em>$1</em></strong>');
+      src = src.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+      src = src.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
+      src = src.replace(/^---+$/gm, '<hr>');
+      src = src.replace(/^> (.+)$/gm, (_, t) => `<blockquote>${esc(t)}</blockquote>`);
+      src = src.replace(/((?:^[ \t]*[-*] .+$\n?)+)/gm, m => {
+        const items = m.trim().split('\n')
+          .map(l => `<li>${esc(l.replace(/^[ \t]*[-*] /, ''))}</li>`).join('');
+        return `<ul>${items}</ul>\n`;
+      });
+      src = src.replace(/((?:^[ \t]*\d+\. .+$\n?)+)/gm, m => {
+        const items = m.trim().split('\n')
+          .map(l => `<li>${esc(l.replace(/^[ \t]*\d+\. /, ''))}</li>`).join('');
+        return `<ol>${items}</ol>\n`;
+      });
+      src = src.split(/\n{2,}/).map(chunk => {
+        chunk = chunk.trim();
+        if (!chunk) return '';
+        if (/^<(h[1-6]|ul|ol|pre|blockquote|hr|\x02B)/.test(chunk)) return chunk;
+        return `<p>${chunk.replace(/\n/g, '<br>')}</p>`;
+      }).join('\n');
+
+      src = src.replace(/\x02I(\d+)\x03/g, (_, i) => inlines[+i]);
+      src = src.replace(/\x02B(\d+)\x03/g, (_, i) => blocks[+i]);
+      return src;
+    }
+
+    // Initialize history display on load
+    renderHistory();
+  </script>
+</body>
+</html>

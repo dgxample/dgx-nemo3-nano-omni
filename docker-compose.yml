@@ -1,0 +1,83 @@
+networks:
+  isolated:
+    driver: bridge
+    enable_ipv6: false
+
+services:
+  dgx-nemo3-nano-omni:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        CONTAINER_UID: ${CONTAINER_UID}
+        INCLUDE_TOOLS: ${INCLUDE_TOOLS:-true}
+    image: dgx-nemo3-nano-omni:latest
+    container_name: dgx-nemo3-nano-omni
+    restart: "${RESTART_POLICY:-no}"
+    read_only: true
+    tmpfs:
+      - /tmp:size=${TMP_SIZE:-4g},mode=1777,exec
+      - /run:size=${RUN_SIZE:-5m},mode=755
+    # No user: — entrypoint drops to containeruser via setpriv
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - SETUID # entrypoint: setpriv drops to containeruser
+      - SETGID # entrypoint: setpriv drops to containeruser
+      - SETPCAP # entrypoint: setpriv clears bounding set (prctl PR_CAPBSET_DROP)
+      - CHOWN # entrypoint: fixes named-volume ownership before privilege drop
+    networks:
+      - isolated
+    ports:
+      - "${HOST_PORT:-5000}:5000"
+    volumes:
+      - ./models:/models:ro
+      - nemotron-cache:/app/.cache
+      - nemotron-triton:/app/.triton
+      # Unconditional: an empty dir mounts harmlessly when USE_HTTPS=false.
+      - ${HOST_CERT_DIR:-./certs}:/certs:ro
+    environment:
+      - SECURITY_LEVEL=${SECURITY_LEVEL:-strict}
+      - MODEL_VARIANT=${MODEL_VARIANT:-NVFP4}
+      - API_PORT=5000
+      - MAX_MODEL_LEN=65536
+      - TENSOR_PARALLEL_SIZE=1
+      - HF_HUB_OFFLINE=1
+      - TRANSFORMERS_OFFLINE=1
+      - VLLM_NO_USAGE_STATS=1
+      - MAX_JOBS=4
+      - TORCHINDUCTOR_CACHE_DIR=/app/.cache/torchinductor
+      # On DGX Spark (unified LPDDR5X pool) GPU_MEMORY_UTILIZATION does not limit memory.
+      # Set GPU blocks directly; each slot is ~6.24 MB (1024 slots ≈ 6.4 GB context cache).
+      # Setting this skips the ~7-min profiling pass on startup.
+      - NUM_GPU_BLOCKS=1024
+      - USE_HTTPS=${USE_HTTPS:-false}
+    healthcheck:
+      test: ["CMD", "python3", "/healthcheck.py"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 2m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [ gpu ]
+    shm_size: "4gb"
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+
+volumes:
+  nemotron-cache:
+  nemotron-triton:

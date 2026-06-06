@@ -1,0 +1,12 @@
+services:
+  dgx-nemo3-nano-omni:
+    cap_add:
+      - NET_ADMIN  # in-container DNS block (iptables -A OUTPUT -d 127.0.0.11)
+    deploy:
+      resources:
+        limits:
+          # Soft defaults sized for a GB10 running a ~21–33 GB model. PIDS counts
+          # threads; vLLM spawns many. Profile in open mode to tighten.
+          cpus: '${CPU_LIMIT:-16}'
+          memory: ${MEM_LIMIT:-110g}
+          pids: ${PIDS_LIMIT:-4096}
