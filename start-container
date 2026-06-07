@@ -127,9 +127,12 @@ NEEDS_DOWNLOAD=false
 if [ "$MODEL_VARIANT" = "NVFP4" ]; then
     HF_REPO="nvidia/Nemotron-3-Nano-Omni-30B-A3B-Reasoning-NVFP4"
     MODEL_SIZE="21 GB"
-else
+elif [ "$MODEL_VARIANT" = "FP8" ]; then
     HF_REPO="nvidia/Nemotron-3-Nano-Omni-30B-A3B-Reasoning-FP8"
     MODEL_SIZE="33 GB"
+else
+    HF_REPO="nvidia/Nemotron-3-Nano-Omni-30B-A3B-Reasoning-BF16"
+    MODEL_SIZE="62 GB"
 fi
 
 MODEL_DIR="./models/${MODEL_VARIANT}"

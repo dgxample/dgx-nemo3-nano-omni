@@ -103,7 +103,7 @@ if [ -f "$ENV_FILE" ]; then
     source "$ENV_FILE"
 fi
 
-# Soft-default resource limits (sized for a GB10 + ~21–33 GB model).
+# Soft-default resource limits (sized for a GB10 + ~21–62 GB model).
 CPU_LIMIT="${CPU_LIMIT:-16}"
 MEM_LIMIT="${MEM_LIMIT:-110g}"
 PIDS_LIMIT="${PIDS_LIMIT:-4096}"
@@ -136,11 +136,11 @@ HOST_PORT="${INPUT_PORT:-$DEFAULT_PORT}"
 
 DEFAULT_VARIANT="${MODEL_VARIANT:-NVFP4}"
 while true; do
-    read -rp "Model variant — NVFP4 (21 GB) or FP8 (33 GB) [${DEFAULT_VARIANT}]: " INPUT_VARIANT
+    read -rp "Model variant — NVFP4 (21 GB), FP8 (33 GB), or BF16 (62 GB) [${DEFAULT_VARIANT}]: " INPUT_VARIANT
     MODEL_VARIANT="${INPUT_VARIANT:-$DEFAULT_VARIANT}"
     case "$MODEL_VARIANT" in
-        NVFP4|FP8) break ;;
-        *) echo "  Enter NVFP4 or FP8." ;;
+        NVFP4|FP8|BF16) break ;;
+        *) echo "  Enter NVFP4, FP8, or BF16." ;;
     esac
 done
 

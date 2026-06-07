@@ -100,8 +100,10 @@ check_memory_architecture() {
 check_model_directory() {
     echo "=== MODEL DIRECTORY ==="
     du -sh /models/*/ 2>/dev/null | awk '{printf "  %s  %s\n", $1, $2}' || true
-    if [ -d /models/NVFP4 ] && [ -d /models/FP8 ]; then
-        echo "  NOTE: Both NVFP4 and FP8 variants present. Only ${MODEL_VARIANT} will be loaded."
+    local _count
+    _count=$(ls -d /models/NVFP4 /models/FP8 /models/BF16 2>/dev/null | wc -l)
+    if [ "$_count" -gt 1 ]; then
+        echo "  NOTE: Multiple variants present. Only ${MODEL_VARIANT} will be loaded."
     fi
     echo "  Loading: ${MODEL_PATH}"
     echo ""
@@ -298,8 +300,10 @@ if [ "${MODEL_VARIANT}" = "NVFP4" ]; then
     )
 elif [ "${MODEL_VARIANT}" = "FP8" ]; then
     VARIANT_ARGS=(--dtype auto)
+elif [ "${MODEL_VARIANT}" = "BF16" ]; then
+    VARIANT_ARGS=(--dtype bfloat16)
 else
-    echo "ERROR: Unknown MODEL_VARIANT '${MODEL_VARIANT}'. Must be FP8 or NVFP4."
+    echo "ERROR: Unknown MODEL_VARIANT '${MODEL_VARIANT}'. Must be NVFP4, FP8, or BF16."
     exit 1
 fi
 

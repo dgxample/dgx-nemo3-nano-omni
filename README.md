@@ -27,7 +27,7 @@ The setup script prompts for:
 |---|---|
 | Container UID | UID the container process runs as (defaults to your current user — model files downloaded to the host are owned by this UID) |
 | Host port | Port to expose the API/UI on (default: 5000) |
-| Model variant | `NVFP4` (21 GB, fastest) or `FP8` (33 GB) |
+| Model variant | `NVFP4` (21 GB, fastest), `FP8` (33 GB), or `BF16` (62 GB, full precision) |
 | Model directory | Path to a directory on the host where models will be stored |
 | Outbound lockdown | Defaults to strict mode and configures `docker-lockdown` |
 | HTTPS | Whether to enable TLS (default: no — see [TLS / HTTPS](#tls--https)) |
