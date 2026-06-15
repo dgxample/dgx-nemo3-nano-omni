@@ -1,4 +1,5 @@
 #!/bin/bash
+# TIMESTAMP="2026-06-13T120000Z"
 # docker-lockdown — outbound iptables lockdown for Docker containers
 #
 # Designed to run via sudoers (no password prompt). Install to /usr/local/bin/
@@ -27,6 +28,13 @@ LOCKDOWN_PORT_MAX="${LOCKDOWN_PORT_MAX:-49151}"
 COMMENT_PREFIX="lockdown"
 CHAIN="DOCKER-USER"
 
+# SCOPE: this script is intended to run via passwordless sudo, so it deliberately
+# does ONE thing only — manage iptables rules in the DOCKER-USER chain for a named
+# container: the base outbound DROP, and explicit per-destination allow exceptions.
+# It never writes host files, never touches other chains, and never initiates
+# network traffic. /etc/hosts pinning for allow exceptions is handled by the
+# (non-sudo) caller via `docker exec`, not here — keep it that way.
+
 # ── helpers ───────────────────────────────────────────────────────────────────
 
 die()  { echo "docker-lockdown: $*" >&2; exit 1; }
@@ -41,13 +49,16 @@ check_port() {
     || die "port $port is outside allowed range ${LOCKDOWN_PORT_MIN}-${LOCKDOWN_PORT_MAX} (override with --port-min / --port-max, or LOCKDOWN_PORT_MIN / LOCKDOWN_PORT_MAX env vars)"
 }
 
-# Extract "name:port" entries from lockdown comments in the chain
+# Extract "name:port" entries from lockdown comments in the chain.
+# Allow-rule comments ("lockdown:<name>:allow") are filtered out so they don't
+# appear as separate pseudo-containers — their rules show under the base entry.
 lockdown_entries() {
   # grep returns exit code 1 when no rules match; that is expected, not an error.
   iptables -S "$CHAIN" 2>/dev/null \
     | grep "comment \"${COMMENT_PREFIX}:" \
     | grep -o "comment \"${COMMENT_PREFIX}:[^\"]*\"" \
     | sed "s/comment \"${COMMENT_PREFIX}://; s/\"$//" \
+    | grep -v ':allow$' \
     | sort -u || true
 }
 
@@ -75,10 +86,85 @@ remove_rules_for() {
   echo "$removed"
 }
 
+# Remove only the LLM allow rules for a container (comment "lockdown:<name>:allow").
+# Leaves the base RETURN/DROP rules intact — used by refresh for a live, no-restart swap.
+remove_allow_rules_for() {
+  local name="$1"
+  local removed=0
+  while IFS= read -r rule; do
+    rule="${rule//\"/}"
+    read -ra rule_args <<< "$rule"
+    iptables "${rule_args[@]}" 2>/dev/null && ((removed++)) || true
+  done < <(
+    iptables -S "$CHAIN" 2>/dev/null \
+      | grep "comment \"${COMMENT_PREFIX}:${name}:allow\"" \
+      | sed 's/^-A /-D /'
+  )
+  echo "$removed"
+}
+
+valid_ipv4() {
+  local ip="$1" o
+  [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
+  IFS='.' read -ra _octets <<< "$ip"
+  for o in "${_octets[@]}"; do (( o <= 255 )) || return 1; done
+  return 0
+}
+
+# Resolve the bridge subnet for a container (created or running).
+# NetworkSettings.Networks is empty for created-but-not-started containers, so we
+# fall back to the compose project network (created before the container starts).
+get_subnet() {
+  local container="$1" network_id project subnet
+  network_id=$(docker inspect "$container" \
+    --format '{{range $net, $config := .NetworkSettings.Networks}}{{$config.NetworkID}} {{end}}' 2>/dev/null \
+    | awk '{print $1}')
+  if [[ -z "$network_id" ]]; then
+    project=$(docker inspect "$container" \
+      --format '{{index .Config.Labels "com.docker.compose.project"}}' 2>/dev/null)
+    if [[ -n "$project" ]]; then
+      network_id=$(docker network ls \
+        --filter "label=com.docker.compose.project=${project}" \
+        --format '{{.ID}}' 2>/dev/null | head -1)
+    fi
+  fi
+  [[ -n "$network_id" ]] || return 1
+  subnet=$(docker network inspect "$network_id" \
+    --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}' 2>/dev/null)
+  [[ -n "$subnet" ]] || return 1
+  echo "$subnet"
+}
+
+# Insert iptables allow rules for each --allow spec (host:port:ip1,ip2). These are
+# generic outbound exceptions (reaching an LLM, a license server, an internal API,
+# etc.) — the only thing permitted out of the otherwise-DROPped container subnet.
+# The 'host' field is accepted for symmetry with the caller's spec but is NOT used
+# here: name resolution (/etc/hosts) is the caller's job via docker exec. Allow
+# rules carry comment "lockdown:<container>:allow" so they are cleaned up with the
+# rest of the container's rules.
+apply_allow_specs() {
+  local container="$1" subnet="$2"; shift 2
+  local spec rest port ips ip
+  for spec in "$@"; do
+    rest="${spec#*:}"          # port:ip1,ip2  (drop the leading host field)
+    port="${rest%%:*}"
+    ips="${rest#*:}"           # ip1,ip2
+    { [[ "$port" =~ ^[0-9]+$ ]] && (( port >= 1 && port <= 65535 )); } \
+      || die "invalid port '$port' in allow spec '$spec'"
+    IFS=',' read -ra _iplist <<< "$ips"
+    for ip in "${_iplist[@]}"; do
+      valid_ipv4 "$ip" || die "invalid IP '$ip' in allow spec '$spec'"
+      iptables -I "$CHAIN" -s "$subnet" -d "$ip" -p tcp --dport "$port" -j RETURN \
+        -m comment --comment "${COMMENT_PREFIX}:${container}:allow"
+    done
+  done
+}
+
 # ── commands ──────────────────────────────────────────────────────────────────
 
 cmd_apply() {
   local container="" port="" port_min="" port_max=""
+  local -a allow_specs=()
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -88,6 +174,9 @@ cmd_apply() {
       --port-max)
         [[ $# -ge 2 ]] || die "apply: --port-max requires a value"
         port_max="$2"; shift 2 ;;
+      --allow)
+        [[ $# -ge 2 ]] || die "apply: --allow requires a value (host:port:ip1,ip2)"
+        allow_specs+=("$2"); shift 2 ;;
       -*)
         die "apply: unknown option: $1" ;;
       *)
@@ -100,39 +189,16 @@ cmd_apply() {
   done
 
   [[ -n "$container" && -n "$port" ]] \
-    || die "apply: usage: apply <container_name> <host_port> [--port-min N] [--port-max N]"
+    || die "apply: usage: apply <container_name> <host_port> [--port-min N] [--port-max N] [--allow host:port:ips ...]"
 
   [[ -n "$port_min" ]] && LOCKDOWN_PORT_MIN="$port_min"
   [[ -n "$port_max" ]] && LOCKDOWN_PORT_MAX="$port_max"
 
   check_port "$port"
 
-  # NetworkSettings.Networks is empty for created-but-not-started containers
-  # (e.g. after `docker compose up --no-start`). Fall back to the compose
-  # project network, which exists because compose creates networks before starting.
-  local network_id
-  network_id=$(docker inspect "$container" \
-    --format '{{range $net, $config := .NetworkSettings.Networks}}{{$config.NetworkID}} {{end}}' 2>/dev/null \
-    | awk '{print $1}')
-
-  if [[ -z "$network_id" ]]; then
-    local project
-    project=$(docker inspect "$container" \
-      --format '{{index .Config.Labels "com.docker.compose.project"}}' 2>/dev/null)
-    if [[ -n "$project" ]]; then
-      network_id=$(docker network ls \
-        --filter "label=com.docker.compose.project=${project}" \
-        --format '{{.ID}}' 2>/dev/null | head -1)
-    fi
-  fi
-
-  [[ -n "$network_id" ]] \
-    || die "apply: could not get network ID for $container — is the container created?"
-
   local subnet
-  subnet=$(docker network inspect "$network_id" \
-    --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}' 2>/dev/null)
-  [[ -n "$subnet" ]] || die "apply: could not determine subnet for network $network_id"
+  subnet=$(get_subnet "$container") \
+    || die "apply: could not determine subnet for $container — is the container created?"
 
   local n
   n=$(remove_rules_for "$container")
@@ -149,6 +215,12 @@ cmd_apply() {
     -j DROP \
     -m comment --comment "$comment"
 
+  # Outbound allow exceptions (iptables RETURN rules inserted above the DROP).
+  if [[ ${#allow_specs[@]} -gt 0 ]]; then
+    apply_allow_specs "$container" "$subnet" "${allow_specs[@]}"
+    info "added ${#allow_specs[@]} outbound allow spec(s)."
+  fi
+
   info "lockdown applied for $container (subnet $subnet, port $port)."
 }
 
@@ -162,6 +234,53 @@ cmd_remove() {
   else
     info "no lockdown rules found for $container."
   fi
+}
+
+# Live-update outbound allow exceptions on a RUNNING container with no restart:
+# swap only the iptables allow rules. Base RETURN/DROP stay in place. The caller
+# updates the container's /etc/hosts separately (docker exec). Use after a
+# destination hostname's IPs change (DHCP / CDN rotation).
+cmd_refresh() {
+  local container=""
+  local -a allow_specs=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --allow)
+        [[ $# -ge 2 ]] || die "refresh: --allow requires a value (host:port:ip1,ip2)"
+        allow_specs+=("$2"); shift 2 ;;
+      -*) die "refresh: unknown option: $1" ;;
+      *)
+        if [[ -z "$container" ]]; then container="$1"; shift
+        else die "refresh: unexpected argument: $1"; fi ;;
+    esac
+  done
+
+  [[ -n "$container" ]] \
+    || die "refresh: usage: refresh <container_name> [--allow host:port:ips ...]"
+
+  local running
+  running=$(docker inspect "$container" --format '{{.State.Running}}' 2>/dev/null || echo "false")
+  [[ "$running" == "true" ]] || die "refresh: container $container is not running"
+
+  # Verify base lockdown is present — refresh only manages allow rules, not the base.
+  if ! iptables -S "$CHAIN" 2>/dev/null | grep -q "comment \"${COMMENT_PREFIX}:${container}:[0-9]"; then
+    die "refresh: no base lockdown rules for $container — run 'apply' first (is it in strict mode?)"
+  fi
+
+  local subnet
+  subnet=$(get_subnet "$container") \
+    || die "refresh: could not determine subnet for $container"
+
+  local removed
+  removed=$(remove_allow_rules_for "$container")
+
+  local added=0
+  if [[ ${#allow_specs[@]} -gt 0 ]]; then
+    apply_allow_specs "$container" "$subnet" "${allow_specs[@]}"
+    added=${#allow_specs[@]}
+  fi
+
+  info "refreshed $container: removed $removed old allow rule(s), applied $added allow spec(s)."
 }
 
 cmd_cleanup() {
@@ -222,15 +341,27 @@ usage() {
 Usage: sudo $(basename "$0") <command> [args]
 
 Commands:
-  apply <container_name> <host_port> [--port-min N] [--port-max N]
+  apply <container_name> <host_port> [--port-min N] [--port-max N] [--allow SPEC ...]
       Apply outbound lockdown rules for a container. The container must already
       exist (created or running). Port must be in range
       ${LOCKDOWN_PORT_MIN}-${LOCKDOWN_PORT_MAX} (from /etc/docker-lockdown.conf,
       or override with --port-min / --port-max flags).
       Re-applying replaces existing rules.
+      --allow host:port:ip1,ip2  (repeatable) is a generic outbound exception:
+          permits outbound TCP from the container to each IP on the given port.
+          Use it for any allowed destination — an LLM, a license server, an
+          internal API, a package mirror, etc. The 'host' field is informational
+          only here; this script touches iptables exclusively. Name resolution
+          (pinning host->ip in the container's /etc/hosts, since the container's
+          DNS is blocked) is the caller's responsibility via docker exec.
+
+  refresh <container_name> [--allow SPEC ...]
+      Live-update outbound allow exceptions on a RUNNING container with no
+      restart: swaps only the iptables allow rules. Base RETURN/DROP rules are
+      left untouched. Use after a destination's IPs change (DHCP / CDN rotation).
 
   remove <container_name>
-      Remove all lockdown iptables rules for the given container.
+      Remove all lockdown iptables rules (base + allow) for the given container.
 
   cleanup
       Remove lockdown rules for containers that are not currently running.
@@ -249,6 +380,7 @@ EOF
 [[ $# -ge 1 ]] || { usage; exit 1; }
 case "$1" in
   apply)          shift; cmd_apply   "$@" ;;
+  refresh)        shift; cmd_refresh "$@" ;;
   remove)         shift; cmd_remove  "$@" ;;
   cleanup)               cmd_cleanup      ;;
   status)                cmd_status       ;;

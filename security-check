@@ -1,4 +1,5 @@
 #!/bin/bash
+# TIMESTAMP="2026-06-13T184955Z"
 # Verify container security posture.
 # In strict mode: confirms outbound traffic is blocked and iptables rules are in place.
 # In open mode: confirms outbound traffic is allowed, no blocking rules exist, and process hardening is intact.
@@ -93,11 +94,13 @@ echo "=== DOCKER-USER rules check ==="
 RULE_NAME="DOCKER-USER rules for $SUBNET"
 # docker-lockdown tags its rules with a comment ("lockdown:<container>:<port>").
 # iptables -C requires an exact match including the comment, so we use -S + grep.
-# Check -j RETURN (not ctstate text) because some iptables versions sort ctstate
-# values alphabetically in -S output (RELATED,ESTABLISHED vs ESTABLISHED,RELATED).
 _dl_rules=$(sudo "$_DL" status 2>/dev/null || true)
 if [ "$SECURITY_LEVEL" = "strict" ]; then
     RETURN_OK=false; DROP_OK=false
+    # Filter to lines tagged with this container's lockdown comment, then check
+    # for each target. Check -j RETURN (not ctstate text) because some iptables
+    # versions sort ctstate values alphabetically in -S output (RELATED,ESTABLISHED
+    # instead of ESTABLISHED,RELATED), which would break a text match.
     if echo "$_dl_rules" | grep "lockdown:${CONTAINER}:" | grep -q "\-j RETURN"; then RETURN_OK=true; fi
     if echo "$_dl_rules" | grep "lockdown:${CONTAINER}:" | grep -q "\-j DROP";   then DROP_OK=true;   fi
     if $RETURN_OK && $DROP_OK; then
@@ -217,7 +220,12 @@ _test_ping() {
     else
         local out; out=$(docker exec "$CONTAINER" ping -c 1 -W 3 1.1.1.1 2>&1)
         local ok=false; echo "$out" | grep -q "64 bytes" && ok=true
-        if [ "$SECURITY_LEVEL" = "strict" ]; then
+        # "Operation not permitted" means no NET_RAW and ICMP echo sockets are
+        # unavailable — a capability limit, not a network block. Skip rather than
+        # misreport as a lockdown failure.
+        if echo "$out" | grep -q "Operation not permitted\|permission denied\|socket: "; then
+            result="SKIP|Ping to 1.1.1.1|no NET_RAW capability (cap_drop:ALL) — not a network test"
+        elif [ "$SECURITY_LEVEL" = "strict" ]; then
             $ok && result="FAIL|Ping to 1.1.1.1 [succeeded]|allowed" \
                || result="PASS|Ping to 1.1.1.1|blocked"
         else
@@ -235,7 +243,7 @@ _test_http() {
     else
         local code; code=$(docker exec "$CONTAINER" curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://1.1.1.1 2>&1)
         local blocked=false
-        { [ "$code" = "000" ] || echo "$code" | grep -q "timed out\|Connection refused\|couldn't connect"; } && blocked=true
+        [ "$code" = "000" ] && blocked=true
         if [ "$SECURITY_LEVEL" = "strict" ]; then
             $blocked && result="PASS|HTTP to 1.1.1.1|blocked" \
                      || result="FAIL|HTTP to 1.1.1.1 [status: $code]|allowed"
@@ -254,7 +262,7 @@ _test_https() {
     else
         local code; code=$(docker exec "$CONTAINER" curl -s -o /dev/null -w '%{http_code}' --max-time 5 https://1.1.1.1 2>&1)
         local blocked=false
-        { [ "$code" = "000" ] || echo "$code" | grep -q "timed out\|Connection refused\|couldn't connect"; } && blocked=true
+        [ "$code" = "000" ] && blocked=true
         if [ "$SECURITY_LEVEL" = "strict" ]; then
             $blocked && result="PASS|HTTPS to 1.1.1.1|blocked" \
                      || result="FAIL|HTTPS to 1.1.1.1 [status: $code]|allowed"
@@ -307,10 +315,15 @@ _test_gateway() {
     if ! has_tool curl; then
         result="SKIP|Gateway $GATEWAY:$HOST_PORT|image built with --without-tools; run: ./start-container (default includes tools)"
     else
-        # Gateway is always reachable — DOCKER-USER only filters traffic crossing
+        # Gateway should always be reachable — DOCKER-USER only filters traffic crossing
         # between the bridge and external interfaces, not bridge-internal traffic.
-        docker exec "$CONTAINER" curl -s $CURL_K -o /dev/null -w '%{http_code}' --max-time 3 "${PROTO}://${GATEWAY}:${HOST_PORT}" 2>&1 || true
-        result="PASS|Gateway $GATEWAY:$HOST_PORT|reachable"
+        local code
+        code=$(docker exec "$CONTAINER" curl -s $CURL_K -o /dev/null -w '%{http_code}' --max-time 3 "${PROTO}://${GATEWAY}:${HOST_PORT}" 2>/dev/null || echo "000")
+        if [ "$code" != "000" ]; then
+            result="PASS|Gateway $GATEWAY:$HOST_PORT|reachable"
+        else
+            result="FAIL|Gateway $GATEWAY:$HOST_PORT [got: $code]|unreachable"
+        fi
     fi
     echo "$result" > "$OUTBOUND_DIR/gateway"
 }

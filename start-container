@@ -1,4 +1,5 @@
 #!/bin/bash
+# TIMESTAMP="2026-06-13T120000Z"
 set -eu
 cd "$(dirname "$0")"
 

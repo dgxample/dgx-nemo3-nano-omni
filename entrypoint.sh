@@ -7,6 +7,10 @@ SECURITY_LEVEL="${SECURITY_LEVEL:-strict}"
 # Export _PHASE before exec so the re-invoked script sees it and skips this block.
 if [ "${_PHASE:-root}" = "root" ]; then
     if [ "${SECURITY_LEVEL}" = "strict" ]; then
+        if ! command -v iptables >/dev/null 2>&1; then
+            echo "[startup] FATAL: iptables not found — rebuild the image (iptables must be installed unconditionally)" >&2
+            exit 1
+        fi
         iptables -A OUTPUT -d 127.0.0.11 -j DROP
     fi
     # Named volumes mount as root-owned; fix ownership before dropping privileges.
@@ -122,13 +126,37 @@ check_model_directory() {
 # blocks are being mirrored into the same physical DRAM — pure waste.
 # ---------------------------------------------------------------------------
 
+# Probe vLLM's /health endpoint and classify the result. Prints exactly one of:
+#   HEALTHY       — HTTP 200, engine is ready to serve
+#   STARTING      — connection refused / not listening yet (normal during load)
+#   ERROR:<code>  — server IS listening but returned a non-200 (engine failed,
+#                   or middleware is raising on every request)
+# The old check used a bare urlopen, which raises on any non-200 and so could not
+# tell a dead-but-listening engine from one still starting — it just looped
+# "warmup" forever. The 5s timeout also keeps a wedged socket from stalling us.
+probe_health() {
+    python3 - "$((API_PORT + 1))" <<'PY' 2>/dev/null
+import sys, urllib.request, urllib.error
+port = sys.argv[1]
+try:
+    r = urllib.request.urlopen("http://127.0.0.1:%s/health" % port, timeout=5)
+    print("HEALTHY" if r.status == 200 else "ERROR:%s" % r.status)
+except urllib.error.HTTPError as e:
+    print("ERROR:%s" % e.code)
+except Exception:
+    print("STARTING")
+PY
+}
+
 start_memory_monitor() {
     (
         local elapsed=0
         local phase="loading weights"
         local phase_start=0
+        local status err_count=0
         while true; do
-            if python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:$((API_PORT + 1))/health')" 2>/dev/null; then break; fi
+            status=$(probe_health)
+            [ "$status" = "HEALTHY" ] && break
             sleep 10
             elapsed=$(( elapsed + 10 ))
 
@@ -145,10 +173,28 @@ start_memory_monitor() {
                 fi
             fi
 
-            if [ $(( elapsed % 60 )) -eq 0 ]; then
-                local since=$(( elapsed - phase_start ))
-                echo "=== MONITOR: ${phase} (${since}s in this phase, ${elapsed}s total) ==="
-            fi
+            case "$status" in
+                ERROR:*)
+                    # Listening but /health is failing — the engine is up in name
+                    # only (crashed engine core, or middleware raising on every
+                    # request). Surface it loudly instead of masking it as warmup.
+                    err_count=$(( err_count + 1 ))
+                    if [ $(( err_count % 6 )) -eq 1 ]; then
+                        echo "=== MONITOR: ERROR — /health returned HTTP ${status#ERROR:} (server up, engine NOT healthy) at ${elapsed}s ==="
+                        echo "    This is a failure, not warmup. Recent vLLM error lines:"
+                        grep -iE 'error|traceback|exception' "$VLLM_LOG" 2>/dev/null \
+                            | grep -viE 'GET /health|Internal Server Error' | tail -5 | sed 's/^/      /' \
+                            || echo "      (no error lines in $VLLM_LOG — check full container logs)"
+                    fi
+                    ;;
+                *)
+                    err_count=0
+                    if [ $(( elapsed % 60 )) -eq 0 ]; then
+                        local since=$(( elapsed - phase_start ))
+                        echo "=== MONITOR: ${phase} (${since}s in this phase, ${elapsed}s total) ==="
+                    fi
+                    ;;
+            esac
         done
 
         echo ""

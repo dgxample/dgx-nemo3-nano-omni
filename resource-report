@@ -1,0 +1,318 @@
+#!/usr/bin/env python3
+# TIMESTAMP="2026-06-13T120000Z"
+"""Report container resource usage and suggested .env limits.
+
+Read-only and safe to run anytime. In watch mode it samples repeatedly and
+tracks the PEAK usage seen — run it while the app is under load to get accurate
+numbers before setting strict-mode limits. Also called by ./stop-container.
+
+Memory is reported as cgroup (system RAM, what MEM_LIMIT governs) PLUS GPU
+memory (nvidia-smi, summed over the container's PIDs) — matching how the
+~/dashboard reports per-container memory. On this unified-memory host the two
+may partially overlap; they are shown separately so nothing is hidden.
+"""
+import argparse
+import functools
+import math
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+VARS = ("CPU_LIMIT", "MEM_LIMIT", "PIDS_LIMIT", "TMP_SIZE", "RUN_SIZE")
+
+
+def _container():
+    for line in (HERE / "docker-compose.yml").read_text().splitlines():
+        s = line.strip()
+        if s.startswith("container_name:"):
+            return s.split(":", 1)[1].strip()
+    sys.exit("Error: no container_name found in docker-compose.yml")
+
+
+def _strict():
+    envf = HERE / ".env"
+    if envf.exists():
+        for line in envf.read_text().splitlines():
+            if line.startswith("SECURITY_LEVEL="):
+                return (line.split("=", 1)[1].strip() or "strict") == "strict"
+    return True
+
+
+def _running(c):
+    r = subprocess.run(["docker", "inspect", c, "--format", "{{.State.Running}}"],
+                       capture_output=True, text=True)
+    return r.stdout.strip() == "true"
+
+
+def _mem_mb(s):
+    m = re.match(r"([\d.]+)\s*([KkMmGg])?", s)
+    if not m:
+        return 0.0
+    val, u = float(m.group(1)), (m.group(2) or "M").upper()
+    return {"K": val / 1024, "M": val, "G": val * 1024}.get(u, val)
+
+
+def _fmt_mb(mb):
+    if mb >= 1024:
+        return f"{mb / 1024:.1f}GiB"
+    if mb >= 1:
+        return f"{mb:.1f}MiB"
+    if mb > 0:
+        return f"{mb * 1024:.0f}KiB"
+    return "0"
+
+
+def _df_used_mb(c, path):
+    # -B1 (exact bytes) so sub-MB usage isn't rounded away to 0.
+    r = subprocess.run(["docker", "exec", c, "df", "-B1", path], capture_output=True, text=True)
+    try:
+        return float(r.stdout.splitlines()[1].split()[2]) / 1024 / 1024
+    except Exception:
+        return 0.0
+
+
+@functools.lru_cache(maxsize=4)
+def _cpu_cores_allowed(c):
+    """Cores the container's cgroup allows (quota/period), or None if unlimited."""
+    r = subprocess.run(["docker", "exec", c, "cat", "/sys/fs/cgroup/cpu.max"],
+                       capture_output=True, text=True)
+    try:
+        quota, period = r.stdout.split()
+        return None if quota == "max" else float(quota) / float(period)
+    except Exception:
+        return None
+
+
+def _container_pids(c):
+    r = subprocess.run(["docker", "top", c, "-o", "pid"], capture_output=True, text=True)
+    if r.returncode != 0:
+        return set()
+    return {ln.strip() for ln in r.stdout.splitlines()[1:] if ln.strip()}
+
+
+def _gpu_mem_mb(c):
+    """GPU MiB used by this container's PIDs (nvidia-smi compute-apps), like the dashboard."""
+    r = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,used_memory",
+                        "--format=csv,noheader,nounits"], capture_output=True, text=True)
+    if r.returncode != 0 or not r.stdout.strip():
+        return 0.0
+    pids = _container_pids(c)
+    if not pids:
+        return 0.0
+    total = 0.0
+    for ln in r.stdout.strip().splitlines():
+        parts = [p.strip() for p in ln.split(",")]
+        if len(parts) >= 2 and parts[0] in pids:
+            try:
+                total += float(parts[1])
+            except ValueError:
+                pass
+    return total
+
+
+def _sample(c):
+    r = subprocess.run(["docker", "stats", "--no-stream", "--format",
+                        "{{.CPUPerc}}|{{.MemUsage}}|{{.PIDs}}", c],
+                       capture_output=True, text=True)
+    if r.returncode != 0 or not r.stdout.strip():
+        return None
+    cpu_s, mem_s, pids_s = r.stdout.strip().split("|")
+    cgroup_mb = _mem_mb(mem_s.split("/")[0].strip())  # "41.5GiB / 80GiB" -> "41.5GiB"
+    gpu_mb = _gpu_mem_mb(c)
+    return {
+        "cpu": float(cpu_s.replace("%", "").strip() or 0),
+        "cgroup_mb": cgroup_mb,
+        "gpu_mb": gpu_mb,
+        "total_mb": cgroup_mb + gpu_mb,
+        "pids": int(pids_s.strip() or 0),
+        "tmp_mb": _df_used_mb(c, "/tmp"),
+        "run_mb": _df_used_mb(c, "/run"),
+    }
+
+
+def _merge_peak(peak, s):
+    for k in ("cpu", "cgroup_mb", "gpu_mb", "total_mb", "pids", "tmp_mb", "run_mb"):
+        peak[k] = max(peak[k], s[k])
+
+
+def _print_usage(label, s, strict, cores=None):
+    print(f"{label}:")
+    cpu_note = f"   (of {cores * 100:.0f}% = {cores:g} cores allowed)" if cores else ""
+    print(f"  CPU:             {s['cpu']:.2f}%{cpu_note}")
+    print(f"  Memory (cgroup): {_fmt_mb(s['cgroup_mb'])}")
+    print(f"  Memory (GPU):    {_fmt_mb(s['gpu_mb'])}")
+    print(f"  Memory (total):  {_fmt_mb(s['total_mb'])}")
+    print(f"  PIDs:            {s['pids']}")
+    print(f"  /tmp:            {_fmt_mb(s['tmp_mb'])} used")
+    print(f"  /run:            {_fmt_mb(s['run_mb'])} used")
+    if strict:
+        print("  (strict mode: cgroup figure reflects the MEM_LIMIT already imposed)")
+
+
+def _suggest(s):
+    cpu_limit = max(0.25, (int(s["cpu"] / 100 * 1.25 / 0.25) + 1) * 0.25)
+    mem_limit = (int(s["cgroup_mb"] * 1.25 / 64) + 1) * 64
+    pids_limit = (int(s["pids"] * 1.5) // 10 + 1) * 10
+    npow = lambda n: max(16, 2 ** math.ceil(math.log2(max(2, n))))
+    return {
+        "CPU_LIMIT": f"{cpu_limit:.2f}",
+        "MEM_LIMIT": f"{mem_limit}m",
+        "PIDS_LIMIT": f"{pids_limit}",
+        "TMP_SIZE": f"{npow(int(s['tmp_mb'] * 1.5))}m",
+        "RUN_SIZE": f"{npow(int(s['run_mb'] * 1.5))}m",
+    }
+
+
+def _env_limits():
+    """Current values of the five limit vars in .env (None if unset/blank)."""
+    cur = {k: None for k in VARS}
+    envf = HERE / ".env"
+    if envf.exists():
+        for line in envf.read_text().splitlines():
+            line = line.strip()
+            if line.startswith("#") or "=" not in line:
+                continue
+            k, _, v = line.partition("=")
+            if k.strip() in cur:
+                cur[k.strip()] = v.strip() or None
+    return cur
+
+
+def _print_suggestions(s, basis):
+    sug = _suggest(s)
+    cur = _env_limits()
+    print(f"\n.env limits — current vs suggested ({basis}, 25–50% headroom):")
+    print(f"  {'':<13}{'current':<14}suggested")
+    for k in VARS:
+        c = cur[k] if cur[k] is not None else "(unset)"
+        mark = "" if cur[k] == sug[k] else "  <-- differs"
+        print(f"  {k:<13}{c:<14}{sug[k]}{mark}")
+    print(f"\nMEM_LIMIT sizes the cgroup (system RAM) only — GPU memory "
+          f"({_fmt_mb(s['gpu_mb'])}) is governed by TORCH_CUDA_MEM_FRACTION, not MEM_LIMIT.")
+    # Paste-ready block: column-0 KEY=value lines so it drops straight into .env.
+    print("\nCopy-paste into .env (then run './start-container --strict'):")
+    for k in VARS:
+        print(f"{k}={sug[k]}")
+
+
+def _live_screen(c, interval, s, peak, strict, started, n):
+    row = lambda lbl, cur, pk: f"  {lbl:<12}{cur:<16}{pk}"
+    el = int(time.time() - started)
+    out = [
+        f"resource-report — {c}   (every {interval:g}s · Ctrl-C to stop)",
+        f"updated {time.strftime('%H:%M:%S')} · sample {n} · {el}s elapsed"
+        + ("   strict: cgroup = MEM_LIMIT" if strict else ""),
+        "",
+        row("", "current", "peak"),
+        row("CPU", f"{s['cpu']:.2f}%", f"{peak['cpu']:.2f}%"),
+        row("Mem cgroup", _fmt_mb(s["cgroup_mb"]), _fmt_mb(peak["cgroup_mb"])),
+        row("Mem GPU", _fmt_mb(s["gpu_mb"]), _fmt_mb(peak["gpu_mb"])),
+        row("Mem total", _fmt_mb(s["total_mb"]), _fmt_mb(peak["total_mb"])),
+        row("PIDs", str(s["pids"]), str(peak["pids"])),
+        row("/tmp", _fmt_mb(s["tmp_mb"]), _fmt_mb(peak["tmp_mb"])),
+        row("/run", _fmt_mb(s["run_mb"]), _fmt_mb(peak["run_mb"])),
+        "",
+        "Ctrl-C to stop and print the peak + suggested .env limits.",
+    ]
+    return "\n".join(out)
+
+
+def main():
+    p = argparse.ArgumentParser(
+        prog="resource-report",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description=(
+            "Show the container's current CPU / memory / PIDs / tmpfs usage and\n"
+            "suggested .env resource limits (CPU_LIMIT, MEM_LIMIT, PIDS_LIMIT,\n"
+            "TMP_SIZE, RUN_SIZE). Read-only — safe to run while the app is busy.\n"
+            "Memory = cgroup (system RAM) + GPU (nvidia-smi), shown separately."
+        ),
+        epilog=(
+            "examples:\n"
+            "  ./resource-report        one-shot snapshot + suggestions\n"
+            "  ./resource-report 5      sample every 5s, track the PEAK (Ctrl-C to stop)\n"
+            "\n"
+            "Notes:\n"
+            "  * docker stats is point-in-time, so a single snapshot underestimates a\n"
+            "    bursty/inference workload. Use watch mode under load: it remembers the\n"
+            "    highest values seen and bases the suggestions on that peak.\n"
+            "  * Memory (cgroup) is what MEM_LIMIT caps; Memory (GPU) is governed by\n"
+            "    TORCH_CUDA_MEM_FRACTION. On unified memory they may partially overlap.\n"
+            "  * Suggestions add 25-50% headroom; paste the ones you want into .env."
+        ),
+    )
+    p.add_argument("interval", nargs="?", type=float,
+                   help="seconds between samples for watch/peak mode; omit for a single snapshot")
+    args = p.parse_args()
+
+    c = _container()
+    strict = _strict()
+
+    if not _running(c):
+        print(f"Container '{c}' is not running.")
+        sys.exit(1)
+
+    cores = _cpu_cores_allowed(c)
+
+    # One-shot
+    if args.interval is None:
+        s = _sample(c)
+        if not s:
+            print(f"Could not read docker stats for '{c}'.")
+            sys.exit(1)
+        _print_usage("Resource usage (snapshot, not peak)", s, strict, cores)
+        _print_suggestions(s, "from this snapshot")
+        return
+
+    # Watch mode with peak tracking. On a TTY, redraw a single frame in the
+    # alternate screen buffer (no scrollback); print the summary on exit so the
+    # peak + suggestions persist in the terminal for copying into .env.
+    isatty = sys.stdout.isatty()
+    started = time.time()
+    peak = None
+    n = 0
+    if isatty:
+        sys.stdout.write("\033[?1049h\033[?25l")  # enter alt screen, hide cursor
+        sys.stdout.flush()
+    try:
+        while True:
+            s = _sample(c)
+            if not s:
+                if not _running(c):
+                    break
+                time.sleep(args.interval)
+                continue
+            n += 1
+            if peak is None:
+                peak = dict(s)
+            else:
+                _merge_peak(peak, s)
+            if isatty:
+                sys.stdout.write("\033[H\033[2J")  # cursor home + clear
+                sys.stdout.write(_live_screen(c, args.interval, s, peak, strict, started, n) + "\n")
+                sys.stdout.flush()
+            else:
+                print(f"[{time.strftime('%H:%M:%S')}] cpu {s['cpu']:.2f}% "
+                      f"mem cg {_fmt_mb(s['cgroup_mb'])} gpu {_fmt_mb(s['gpu_mb'])} "
+                      f"tot {_fmt_mb(s['total_mb'])} pids {s['pids']}", flush=True)
+            time.sleep(args.interval)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if isatty:
+            sys.stdout.write("\033[?25h\033[?1049l")  # restore cursor + leave alt screen
+            sys.stdout.flush()
+
+    if peak is None:
+        print(f"No samples collected for '{c}'.")
+        return
+    dur = int(time.time() - started)
+    _print_usage(f"Peak observed (over {dur}s, {n} sample{'s' if n != 1 else ''})", peak, strict, cores)
+    _print_suggestions(peak, "from observed peak")
+
+
+if __name__ == "__main__":
+    main()

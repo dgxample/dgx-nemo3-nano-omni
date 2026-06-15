@@ -28,17 +28,26 @@ RUN update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-12 12 \
     && update-alternatives --install /usr/bin/python python /usr/bin/python3.10 1
 
 # pip install before ARG CONTAINER_UID so a UID change does not invalidate this layer
+#
+# fastapi is pinned < 0.137: fastapi 0.137.0 introduced the _IncludedRouter route
+# type, which prometheus-fastapi-instrumentator 8.0.0 (a vLLM dep, used for /metrics)
+# can't handle — it calls route.path on every route and raises AttributeError,
+# turning EVERY request (incl. /health) into a 500 so the container never goes
+# healthy. 0.136.3 lacks _IncludedRouter yet still allows starlette>=1.0, satisfying
+# both the instrumentator (starlette>=1.0.0) and model-hosting-container-standards
+# (starlette>=0.49.1). Revisit when a newer instrumentator handles _IncludedRouter.
 RUN pip3 install --no-cache-dir --upgrade pip && \
     pip3 install --no-cache-dir \
     "vllm[audio]==0.20.0" \
+    "fastapi[standard]==0.136.3" \
     "torch==2.11.0" \
     "nvidia-cutlass-dsl==4.4.2" \
     "flashinfer-cubin==0.6.8.post1" \
     "flashinfer-python==0.6.8.post1"
 
 ARG CONTAINER_UID
-RUN groupadd -g ${CONTAINER_UID} containeruser \
-    && useradd -s /bin/nologin -u ${CONTAINER_UID} -g ${CONTAINER_UID} containeruser \
+RUN groupadd -o -g ${CONTAINER_UID} containeruser \
+    && useradd -o -s /bin/nologin -u ${CONTAINER_UID} -g ${CONTAINER_UID} containeruser \
     && mkdir -p /app/.cache /tmp/app \
     && chown -R ${CONTAINER_UID}:${CONTAINER_UID} /app/.cache /tmp/app
 
